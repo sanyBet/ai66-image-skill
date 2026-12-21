@@ -113,6 +113,37 @@ async function requestImage({ baseUrl, apiKey, model, prompt, timeoutSeconds }) 
   return JSON.parse(bodyText)
 }
 
+async function imageBytes(image, timeoutSeconds) {
+  if (image?.b64_json) return Buffer.from(image.b64_json, 'base64')
+  if (!image?.url) throw new UserFacingError('接口返回成功，但没有图片数据。请勿重复提交，以免重复计费。')
+  try {
+    const url = new URL(image.url)
+    if (url.origin !== 'https://img.iooiooi.us' || url.username || url.password) throw new Error()
+    // Download without API credentials. Never retry the paid generation request.
+    const response = await fetch(url, {
+      redirect: 'error',
+      signal: AbortSignal.timeout(Math.min(timeoutSeconds, 30) * 1000),
+    })
+    if (response.status !== 200) throw new Error()
+    const chunks = []
+    let size = 0
+    for await (const chunk of response.body) {
+      size += chunk.length
+      if (size > 32 * 1024 * 1024) throw new Error()
+      chunks.push(chunk)
+    }
+    const bytes = Buffer.concat(chunks)
+    if (!bytes.subarray(0, 8).equals(Buffer.from('89504e470d0a1a0a', 'hex')) &&
+        !bytes.subarray(0, 3).equals(Buffer.from('ffd8ff', 'hex')) &&
+        !(bytes.toString('ascii', 0, 4) === 'RIFF' && bytes.toString('ascii', 8, 12) === 'WEBP')) {
+      throw new Error()
+    }
+    return bytes
+  } catch {
+    throw new UserFacingError('接口已返回图片链接，但下载或校验失败。请求可能已计费，请勿重复提交。')
+  }
+}
+
 async function main() {
   const nodeMajor = Number(process.versions.node.split('.')[0])
   if (nodeMajor < MIN_NODE_MAJOR) {
@@ -129,13 +160,12 @@ async function main() {
   const apiKey = await resolveApiKey()
 
   const result = await requestImage({ baseUrl, apiKey, model: args.model, prompt, timeoutSeconds })
-  const imageBase64 = result?.data?.[0]?.b64_json
-  if (!imageBase64) throw new UserFacingError('接口返回成功，但没有图片数据。')
+  const bytes = await imageBytes(result?.data?.[0], timeoutSeconds)
 
   const outDir = resolve(args['out-dir'])
   await mkdir(outDir, { recursive: true })
   const filePath = join(outDir, buildFileName(prompt, args.name))
-  await writeFile(filePath, Buffer.from(imageBase64, 'base64'))
+  await writeFile(filePath, bytes)
 
   console.log(JSON.stringify({ file: filePath, model: args.model, size: result.size, usage: result.usage }))
 }
