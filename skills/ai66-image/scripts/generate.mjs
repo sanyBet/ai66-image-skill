@@ -118,7 +118,8 @@ async function imageBytes(image, timeoutSeconds) {
   if (!image?.url) throw new UserFacingError('接口返回成功，但没有图片数据。请勿重复提交，以免重复计费。')
   try {
     const url = new URL(image.url)
-    if (url.origin !== 'https://img.iooiooi.us' || url.username || url.password) throw new Error()
+    const trustedOrigins = ['https://img.iooiooi.us', 'https://img2.lsyzzzz.com']
+    if (!trustedOrigins.includes(url.origin) || url.username || url.password) throw new Error()
     // Download without API credentials. Never retry the paid generation request.
     const response = await fetch(url, {
       redirect: 'error',
